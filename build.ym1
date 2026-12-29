@@ -1,0 +1,75 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Extract Project
+        run: |
+          mkdir -p project_extracted
+          if ls ScientificKeyboard_Project*.zip 1> /dev/null 2>&1; then
+            unzip -o ScientificKeyboard_Project*.zip -d project_extracted
+          elif ls ScientificKeyboard*.zip 1> /dev/null 2>&1; then
+            unzip -o ScientificKeyboard*.zip -d project_extracted
+          fi
+          # بررسی ساختار پوشه‌ها
+          find project_extracted -maxdepth 3
+
+      - name: Build with Gradle (if exists)
+        run: |
+          cd project_extracted
+          if [ -d "ScientificKeyboard_Project" ]; then
+            cd ScientificKeyboard_Project
+          fi
+          if [ -f "gradlew" ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --stacktrace
+            mkdir -p ../../output_apk
+            find . -name "*.apk" -exec cp {} ../../output_apk/ \;
+          fi
+
+      - name: Build with Android SDK (Fallback)
+        if: always()
+        run: |
+          if [ ! -d "output_apk" ] || [ -z "$(ls -A output_apk 2>/dev/null)" ]; then
+            echo "Gradle build not found, building via SDK tools..."
+            mkdir -p output_apk
+            # استخراج محتویات مناسب
+            TARGET_DIR=$(find project_extracted -type f -name "AndroidManifest.xml" -exec dirname {} \; | head -n 1)
+            echo "Target project dir: $TARGET_DIR"
+            cd "$TARGET_DIR"
+            
+            mkdir -p bin gen
+            BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
+            PLATFORM=$(ls -d $ANDROID_HOME/platforms/android-* | tail -n 1)
+            
+            $BUILD_TOOLS/aapt package -f -m -J gen -M AndroidManifest.xml -S res -I $PLATFORM/android.jar
+            javac -d bin -cp $PLATFORM/android.jar $(find src gen -name "*.java")
+            $BUILD_TOOLS/d8 --output bin/ $(find bin -name "*.class")
+            $BUILD_TOOLS/aapt package -f -M AndroidManifest.xml -S res -I $PLATFORM/android.jar -F bin/app-unsigned.apk
+            cd bin
+            $BUILD_TOOLS/aapt add app-unsigned.apk classes.dex
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AndroidDebug,O=Android,C=US"
+            $BUILD_TOOLS/apksigner sign --ks debug.keystore --ks-pass pass:android --key-pass pass:android --out ScientificKeyboard.apk app-unsigned.apk
+            cp ScientificKeyboard.apk ../../../output_apk/
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScientificKeyboard-APK
+          path: output_apk/*.apk
